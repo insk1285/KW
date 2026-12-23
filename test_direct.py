@@ -108,4 +108,4 @@ class IndependentChecks(unittest.TestCase):
         mail.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
             direct.run(True)
-        db.assert_not_called()
+        db.assert_called_once_with(direct.KW_PAGE,False,'KW')

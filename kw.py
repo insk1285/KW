@@ -85,7 +85,7 @@ def notion(path,data=None,method=None):
     time.sleep(0.36)
     return request('https://api.notion.com/v1/'+path,data,env('NOTION_TOKEN'),method)
 
-def sync(source, rows):
+def snapshot(source):
     index = {}
     query = {}
     while True:
@@ -94,19 +94,47 @@ def sync(source, rows):
             key = ''.join(t['plain_text'] for t in row['properties']['Key']['title'])
             if not key or key in index:
                 raise ValueError('Notion key invalid')
-            index[key] = row['id']
+            index[key] = row
         if not page['has_more']:
             break
         query['start_cursor'] = page['next_cursor']
+    return index
+
+
+def matches(row, fields):
+    return all(''.join(t['plain_text'] for t in row['properties'][k]['rich_text']) == v[:1900]
+               for k,v in fields.items())
+
+
+def verify(source, rows, label):
+    index = snapshot(source)
+    missing = len(rows.keys() - index.keys())
+    different = sum(not matches(index[k],rows[k]) for k in rows.keys() & index.keys())
+    print('READBACK',label,'planned',len(rows),'stored',len(index),'missing',missing,
+          'different',different,'duplicates',0,'extra',len(index.keys()-rows.keys()),flush=True)
+    if missing or different:
+        raise ValueError('Readback mismatch')
+
+
+def sync(source, rows):
+    index = snapshot(source)
+    created = updated = skipped = 0
     for key, fields in rows.items():
         if len(key)>1900:
             raise ValueError('Key too long')
         props = {k:{'rich_text':[{'text':{'content':v[:1900]}}]} for k,v in fields.items()}
         if key in index:
-            notion('pages/'+index[key],{'properties':props},'PATCH')
+            current = index[key]
+            if fields.keys() <= current['properties'].keys() and matches(current, fields):
+                skipped += 1
+                continue
+            notion('pages/'+current['id'],{'properties':props},'PATCH')
+            updated += 1
         else:
             props['Key'] = {'title':[{'text':{'content':key}}]}
             notion('pages',{'parent':{'type':'data_source_id','data_source_id':source},'properties':props})
+            created += 1
+    print('SYNC created', created, 'updated',updated,'unchanged',skipped,flush=True)
 
 def main():
     parser = argparse.ArgumentParser()
