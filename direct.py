@@ -135,7 +135,9 @@ def databases(parent, apply, profile='KW'):
     schema = schema_for(profile)
     parent = str(uuid.UUID(parent))
     stage('NOTION_PARENT_PAGE')
-    kw.notion('pages/'+parent)
+    page_info = kw.notion('pages/'+parent)
+    if apply and (page_info.get('public_url') or page_info.get('archived') or page_info.get('in_trash')):
+        raise PermissionError('Unsafe destination')
     stage('NOTION_CHILD_DATABASES')
     existing = {}
     path = 'blocks/'+parent+'/children'
@@ -206,11 +208,21 @@ def run(apply=False):
             raise SystemExit('Check failed: ' + ', '.join(failed))
         return
     # Never start publishing if either precondition fails.
+    databases(parent,False,profile)
     rows = read_mail()
     ids = databases(parent,True,profile)
+    if len(set(ids.values())) != len(rows):
+        raise ValueError('Separate sources required')
     stage('NOTION_SYNC')
     for title, records in zip(schema_for(profile),rows):
         kw.sync(ids[title],records)
+    stage('NOTION_READBACK')
+    actual = databases(parent,False,profile)
+    if actual != ids:
+        raise ValueError('Destination changed')
+    for label, title, records in zip(('projects','review'),schema_for(profile),rows):
+        kw.verify(ids[title], records, label)
+    print('PASS NOTION_SYNC', flush=True)
 
 
 if __name__ == '__main__':

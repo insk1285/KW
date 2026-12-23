@@ -1,5 +1,8 @@
 name: KW Feishu Mail
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mail.yml']
   workflow_dispatch:
     inputs:
       profile:
@@ -15,15 +18,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kw-feishu-mail-${{ inputs.profile }}
+  group: kw-feishu-mail-${{ inputs.profile || 'KW' }}
   cancel-in-progress: false
 jobs:
   mail:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == '772f22861db2331a1ca904e791aacb2f330949bf' && github.run_attempt == '1'))
     environment:
-      name: ${{ inputs.profile }}
+      name: ${{ inputs.profile || 'KW' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,11 +36,11 @@ jobs:
           python-version: '3.11'
       - name: Verify settings and process mail
         env:
-          MAIL_PROFILE: ${{ inputs.profile }}
+          MAIL_PROFILE: ${{ inputs.profile || 'KW' }}
           NOTION_PARENT_PAGE_ID: ${{ vars.NOTION_PARENT_PAGE_ID }}
-          FEISHU_MAIL_ADDRESS: ${{ secrets[format('{0}_FEISHU_MAIL_ADDRESS', inputs.profile)] }}
-          FEISHU_MAIL_APP_PASSWORD: ${{ secrets[format('{0}_FEISHU_MAIL_APP_PASSWORD', inputs.profile)] }}
-          NOTION_TOKEN: ${{ secrets[format('{0}_NOTION_TOKEN', inputs.profile)] }}
+          FEISHU_MAIL_ADDRESS: ${{ secrets[format('{0}_FEISHU_MAIL_ADDRESS', inputs.profile || 'KW')] }}
+          FEISHU_MAIL_APP_PASSWORD: ${{ secrets[format('{0}_FEISHU_MAIL_APP_PASSWORD', inputs.profile || 'KW')] }}
+          NOTION_TOKEN: ${{ secrets[format('{0}_NOTION_TOKEN', inputs.profile || 'KW')] }}
           INTERNAL_DOMAINS: ${{ vars.INTERNAL_DOMAINS }}
-          KW_MODE: ${{ inputs.mode }}
+          KW_MODE: ${{ github.event_name == 'push' && 'apply' || inputs.mode }}
         run: python direct.py
