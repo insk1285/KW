@@ -111,6 +111,91 @@ def kst(value):
     return core.when(value).astimezone(core.KST).replace(second=0,microsecond=0).isoformat()
 
 
+# Status options and order of '1. On-going Projects' on the Customer Target page.
+PROGRESSION = ('Quot Issued','SIF Requested','PO received','SIF Received','SIF Approved',
+               'Sample Sent','Date release','State Confirm','Payment completed')
+STATUSES = ('Quot Issued','SIF Requested','SIF Received','SIF Approved','PO received','Sample Sent',
+            'Date release','State Confirm','CSS만료','Close','Hold','Payment completed')
+# CSS notification -> status. The first match wins, so statements precede reports.
+STAGES = tuple((re.compile(p,re.I),label) for p,label in (
+    (r'Statement (?:Ready For Confirmation|Confirmed)|Revised Statement', 'State Confirm'),
+    (r'Data Ready to Download|Final Report Ready|Data Deletion', 'Date release'),
+    (r'Sample Received|Sample QC|Library Prep', 'Sample Sent'),
+    (r'SIF Approved', 'SIF Approved'),
+    (r'SIF Received|Please Revise SIF', 'SIF Received'),
+    (r'Submit Sample Information Form', 'SIF Requested'),
+    (r'Contract Ready', 'Quot Issued')))
+SERVICES = tuple((re.compile(p,re.I),label) for p,label in (
+    (r'sc\s*RNA|single[\s-]*cell|10x|Flex', 'scRNA-seq'), (r'olink', 'Olink Reveal'),
+    (r'\bPMP\b', 'PMP'), (r'shotgun', 'Shotgun'),
+    (r'deep\s*-?\s*DIA|\bDIA\b|\bTMT\b|proteom', 'Proteomics'), (r'metabolom', 'Untar Metabolomics'),
+    (r'small\s*-?\s*RNA', 'small RNA-seq'), (r'total\s*-?\s*RNA', 'Total RNA-seq'),
+    (r'm\s*RNA\s*-?\s*seq', 'mRNA-seq'), (r'iso\s*-?\s*seq', 'Iso-seq'), (r'amplicon|16S', 'Amplicon seq'),
+    (r'chip\s*-?\s*seq|cut\s*&?\s*(?:run|tag)|\bRIP', 'Epigenomics'),
+    (r'pac\s*bio', 'WGS(PacBio)'), (r'\bm?WGS\b|whole\s*genome', 'WGS'), (r'\bWES\b', 'WES'), (r'\bRRBS\b', 'RRBS')))
+QUOTE = re.compile(r'(Korea-.*?(AMEA\d{7,}(?:-\d{1,3})?))(?!\d)', re.I)
+
+
+def ongoing(messages, own):
+    """AMEA -> project fields, from CSS notifications sent to this mailbox only."""
+    result, started = {}, {}
+    for m in sorted(messages,key=lambda m:core.when(m['received_at'])):
+        if (m['direction']!='INBOUND' or not core.addresses(m['from_email']) & AUTO_SENDERS
+                or not (core.addresses(m['recipient_to'])|core.addresses(m['cc'])) & core.addresses(own)):
+            continue
+        subject = text(m['subject'])
+        quote = QUOTE.search(subject)
+        head = subject[:quote.start()] if quote else ''
+        status = next((label for pattern,label in STAGES if pattern.search(head)),None)
+        if not status:
+            continue
+        name, amea = quote.group(1), quote.group(2).upper()
+        at = kst(m['received_at'])
+        row = result.setdefault(amea,{'프로젝트명':name,'시작':opened(amea) or at[:10],'진행 상태':status})
+        if status == 'Quot Issued' and amea not in started:
+            row['시작'] = started[amea] = at[:10]
+        row['진행 상태'] = max(row['진행 상태'],status,key=PROGRESSION.index)
+        row['최근 알림'] = re.split(r'\s+[\u2013-]\s',re.sub(r'^\W+|^(?:Action Required|Notice):\s*','',
+            re.sub(r'^\W+','',head)))[0]
+        row['최근 메일'] = at
+        # Korea-<institution>-<samples...>-<customer>-AMEA...
+        parts = [p.strip() for p in name[:quote.start(2)-quote.start(1)].strip('-').split('-')]
+        if len(parts) > 2:
+            row['소속 기관'] = parts[1].replace(',',' ')[:100]
+            if re.fullmatch(r'[A-Za-z. ]{4,}',parts[-1]) and parts[-1].upper() not in ('WOBI','NOVAXPLUS'):
+                row['고객명'] = parts[-1]
+        service = next((label for pattern,label in SERVICES if pattern.search(name)),None)
+        if service:
+            row['Service'] = service
+    return result
+
+
+def opened(amea):
+    """The date inside AMEAyyyymmddNN."""
+    try:
+        return dt.datetime.strptime(amea[4:12],'%Y%m%d').date().isoformat()
+    except ValueError:
+        return None
+
+
+def keep_edits(source, rows):
+    """Only fill blanks and move the status forward; anything typed by a person stays."""
+    index = snapshot(source,PROJECT_NO)
+    result = {}
+    for key, fields in rows.items():
+        fields = dict(fields)
+        stored = index[key]['properties'] if key in index else {}
+        for name in ('프로젝트명','시작','소속 기관','고객명','Service'):
+            if name in fields and (stored.get(name) or {}).get(kind(name)):
+                del fields[name]
+        current = ((stored.get('진행 상태') or {}).get('select') or {}).get('name')
+        if current and (current not in PROGRESSION
+                        or PROGRESSION.index(current) >= PROGRESSION.index(fields['진행 상태'])):
+            del fields['진행 상태']
+        result[key] = fields
+    return result
+
+
 def plan(rows, own):
     messages = [normalize(row) for row in rows if row.get('Mail Key') != '__QQ_FEISHU_SMOKE_V1__']
     if {m['direction'] for m in messages} != {'INBOUND','OUTBOUND'}:
@@ -131,15 +216,17 @@ def plan(rows, own):
         key = r['Canonical Ingest Key']
         queue[key] = {'제목':r['Subject / Thread'],'보낸 사람':r['Customer Email'],'받은 시각':received[key],
             '대기(일)':r['Waiting Days'],'프로젝트':r['Project IDs'],'받는 사람':r['To']}
-    return projects,queue
+    return projects,queue,ongoing(messages,own)
 
 def notion(path,data=None,method=None):
     time.sleep(0.36)
     return request('https://api.notion.com/v1/'+path,data,env('NOTION_TOKEN'),method)
 
 # Column types that are not plain text.
-TYPES = {'LastMail':'date', '받은 시각':'date', '대기(일)':'number', '제목':'title'}
-PROJECT_KEY, REVIEW_KEY = 'Key', '키'
+TYPES = {'LastMail':'date', '받은 시각':'date', '대기(일)':'number', '제목':'title',
+         '프로젝트명':'title', '시작':'date', '최근 메일':'date',
+         '진행 상태':'select', '소속 기관':'select', 'Service':'select'}
+PROJECT_KEY, REVIEW_KEY, PROJECT_NO = 'Key', '키', 'AMEA No.'
 
 
 def kind(name):
@@ -172,6 +259,8 @@ def prop(name, value):
         return {'date':{'start':value}}
     if kind(name) == 'number':
         return {'number':value}
+    if kind(name) == 'select':
+        return {'select':{'name':value}}
     return {kind(name):[{'text':{'content':text(value)}}]}
 
 
@@ -181,6 +270,8 @@ def same(stored, name, value):
         return bool(start) and core.when(start) == core.when(value)
     if kind(name) == 'number':
         return stored.get('number') == value
+    if kind(name) == 'select':
+        return (stored.get('select') or {}).get('name') == value
     return text(plain(stored)) == text(value)
 
 
@@ -244,7 +335,7 @@ def main():
     parser.add_argument('--apply',action='store_true')
     args = parser.parse_args()
     core.INTERNAL_DOMAINS = frozenset(x.strip().lower() for x in env('INTERNAL_DOMAINS').split(','))
-    projects,queue = plan(feishu(),env('OWN_ADDRESS'))
+    projects,queue,_ = plan(feishu(),env('OWN_ADDRESS'))
     print('Projects:',len(projects),'Review candidates:',len(queue))
     if args.apply:
         a,b = env('PROJECT_SOURCE_ID'),env('REVIEW_SOURCE_ID')

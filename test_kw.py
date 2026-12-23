@@ -9,7 +9,7 @@ class TestKW(unittest.TestCase):
                 'From':'c@example.net','To':self.own,'Subject':'H-12345','Message ID':'<a@example.net>'}
         self.b=dict(self.a,**{'Mail Key':'B','Direction':'OUTBOUND','From':self.own,'To':'other@example.net','Subject':'Other'})
     def test_plan(self):
-        p,q=kw.plan([self.a,self.a,self.b,{'Mail Key':'__QQ_FEISHU_SMOKE_V1__'}],self.own)
+        p,q,_=kw.plan([self.a,self.a,self.b,{'Mail Key':'__QQ_FEISHU_SMOKE_V1__'}],self.own)
         self.assertEqual(list(p),['H-12345'])
         self.assertEqual(list(q),['A'])
     def test_missing_sent(self):

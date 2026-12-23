@@ -18,14 +18,21 @@ import kw
 HEADERS = ('From','To','Cc','Subject','Date','Message-ID','In-Reply-To','References')
 SCHEMA = {'KW Projects': ('LastMail','Subject'),
           # Same columns as '5. 미회신 메일' on the Customer Target page.
-          'KW 미회신 메일': ('제목','보낸 사람','받은 시각','대기(일)','프로젝트','받는 사람','본문 미리보기','키')}
-KEYS = (kw.PROJECT_KEY, kw.REVIEW_KEY)
+          'KW 미회신 메일': ('제목','보낸 사람','받은 시각','대기(일)','프로젝트','받는 사람','본문 미리보기','키'),
+          # Same columns as '1. On-going Projects', filled from CSS notifications.
+          'KW 진행 중 프로젝트': ('프로젝트명','AMEA No.','진행 상태','시작','소속 기관','고객명','Service',
+                            '최근 알림','최근 메일')}
+LABELS = ('projects','review','ongoing')
+KEYS = (kw.PROJECT_KEY, kw.REVIEW_KEY, kw.PROJECT_NO)
 # Columns people fill in; the sync never writes them.
 OWNER = {'KW Projects': {'Owner':{'rich_text':{}}, 'Notes':{'rich_text':{}},
              'Status':{'select':{'options':[{'name':n} for n in ('진행 중','보류','완료')]}}},
          'KW 미회신 메일': {'답장 스킵':{'checkbox':{}}, '회신 예정':{'checkbox':{}},
              '수신':{'formula':{'expression':
-                 'if(empty(prop("받은 시각")), "", formatDate(prop("받은 시각"), "YY.MM.DD HH:mm"))'}}}}
+                 'if(empty(prop("받은 시각")), "", formatDate(prop("받은 시각"), "YY.MM.DD HH:mm"))'}}},
+         'KW 진행 중 프로젝트': {'Hold':{'checkbox':{}}, 'USD':{'number':{'format':'number_with_commas'}},
+             'PO received':{'date':{}}, 'PO sent':{'checkbox':{}}, 'Sample Pickup':{'date':{}},
+             'Forecast':{'checkbox':{}}, '진행 상황':{'rich_text':{}}}}
 
 class MailError(ValueError):
     """Failure whose text is a fixed label, so it is safe to log."""
@@ -254,6 +261,8 @@ def owner_columns(title, profile):
 def columns(title, profile):
     result = {k:{kw.kind(k):{}} for k in schema_for(profile)[title]}
     result.update(owner_columns(title,profile))
+    if '진행 상태' in result:
+        result['진행 상태'] = {'select':{'options':[{'name':n} for n in kw.STATUSES]}}
     if not any('title' in v for v in result.values()):
         result['Key'] = {'title':{}}
     return result
@@ -326,7 +335,7 @@ def read_mail(bodies=False):
     messages = list(collect(owner))
     stage('MAIL_ANALYSIS')
     rows = kw.plan(messages,owner)
-    print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]),'Automatic mail excluded:',
+    print('Projects:',len(rows[0]),'Ongoing:',len(rows[2]),'Review candidates:',len(rows[1]),'Automatic mail excluded:',
           sum(m['Direction']=='INBOUND' and kw.automatic(kw.normalize(m)) for m in messages))
     if bodies:
         add_previews(owner,messages,rows[1])
@@ -357,6 +366,7 @@ def run(apply=False):
     if len(set(ids.values())) != len(rows):
         raise ValueError('Separate sources required')
     stage('NOTION_SYNC')
+    rows = rows[:2] + (kw.keep_edits(ids[profile+' 진행 중 프로젝트'],rows[2]),)
     for title, records, key in zip(schema_for(profile),rows,KEYS):
         kw.sync(ids[title],records,key)
     kw.retire(ids[profile+' 미회신 메일'],rows[1])
@@ -364,7 +374,7 @@ def run(apply=False):
     actual = databases(parent,False,profile)
     if actual != ids:
         raise ValueError('Destination changed')
-    for label, title, records, key in zip(('projects','review'),schema_for(profile),rows,KEYS):
+    for label, title, records, key in zip(LABELS,schema_for(profile),rows,KEYS):
         kw.verify(ids[title], records, label, key)
     print('PASS NOTION_SYNC', flush=True)
 
