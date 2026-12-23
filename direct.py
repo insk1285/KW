@@ -6,6 +6,7 @@ import imaplib
 import os
 import re
 import ssl
+import time
 from urllib.error import HTTPError
 import uuid
 from email.parser import BytesHeaderParser, BytesParser
@@ -26,6 +27,10 @@ OWNER = {'KW Projects': {'Owner':{'rich_text':{}}, 'Notes':{'rich_text':{}},
              '수신':{'formula':{'expression':
                  'if(empty(prop("받은 시각")), "", formatDate(prop("받은 시각"), "YY.MM.DD HH:mm"))'}}}}
 
+class MailError(ValueError):
+    """Failure whose text is a fixed label, so it is safe to log."""
+
+
 def stage(name):
     print('STAGE', name, flush=True)
 
@@ -41,6 +46,8 @@ def reason(exc):
     # Never log provider text, which may contain credentials, addresses or mail.
     if isinstance(exc, HTTPError):
         return f'HTTP_{exc.code}'
+    if isinstance(exc, MailError):
+        return str(exc)
     if isinstance(exc, imaplib.IMAP4.abort):
         msg = str(exc).lower()
         for marker, label in [('eof','EOF'),('reset','RESET'),('bye','BYE'),
@@ -70,6 +77,40 @@ def sent_folder(im):
     folder, = flagged or names
     return folder
 
+def sent_at(msg, envelope):
+    """The Date header, or the server's arrival time when that header is unusable."""
+    try:
+        date = parsedate_to_datetime(str(msg['Date']))
+    except (TypeError, ValueError):
+        arrived = imaplib.Internaldate2tuple(envelope)
+        if not arrived:
+            raise MailError('MAIL_DATE_UNREADABLE') from None
+        date = dt.datetime.fromtimestamp(time.mktime(arrived), dt.timezone.utc)
+    return date if date.tzinfo else date.replace(tzinfo=dt.timezone.utc)
+
+
+def fetch_headers(im, pending):
+    """Yield every requested mail once, asking again for any the server left out."""
+    for delay in (0, 5, 20):
+        time.sleep(delay)
+        status, parts = im.uid('FETCH', b','.join(sorted(pending)),
+            '(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS ('+' '.join(HEADERS)+')])')
+        for part in parts if status == 'OK' else ():
+            if not isinstance(part, tuple):
+                continue
+            uid = re.search(rb'\bUID (\d+)\b', part[0]).group(1)
+            if uid in pending:
+                pending.remove(uid)
+                msg = BytesHeaderParser(policy=default).parsebytes(part[1])
+                yield uid, msg, sent_at(msg, part[0])
+        if not pending:
+            return
+    # Mail moved or deleted while we were reading is simply no longer there.
+    status, data = im.uid('SEARCH', None, 'UID', b','.join(sorted(pending)))
+    if status != 'OK' or (data[0] or b'').split():
+        raise MailError('MAIL_FETCH_INCOMPLETE')
+
+
 def read_folder(im, folder, direction, owner, since):
     stage(direction + "_SELECT")
     if im.select(folder, readonly=True)[0] != 'OK':
@@ -85,20 +126,7 @@ def read_folder(im, folder, direction, owner, since):
     uids = data[0].split()
     stage(direction + "_HEADER_FETCH")
     for start in range(0, len(uids), 40):
-        pending = set(uids[start:start+40])
-        status, parts = im.uid('FETCH', b','.join(sorted(pending)),
-            '(UID BODY.PEEK[HEADER.FIELDS ('+' '.join(HEADERS)+')])')
-        if status != 'OK':
-            raise ValueError('fetch')
-        for part in parts:
-            if not isinstance(part, tuple):
-                continue
-            uid = re.search(rb'\bUID (\d+)\b', part[0]).group(1)
-            pending.remove(uid)
-            msg = BytesHeaderParser(policy=default).parsebytes(part[1])
-            date = parsedate_to_datetime(str(msg['Date']))
-            if date.tzinfo is None:
-                date = date.replace(tzinfo=dt.timezone.utc)
+        for uid, msg, date in fetch_headers(im, set(uids[start:start+40])):
             identity = b'|'.join([owner.lower().encode(),folder,validity,uid])
             yield {'Mail Key':hashlib.sha256(identity).hexdigest(), 'Direction':direction,
                    'UID':uid, 'UIDVALIDITY':validity,
@@ -106,8 +134,6 @@ def read_folder(im, folder, direction, owner, since):
                    'To':str(msg.get('To','')), 'CC':str(msg.get('Cc','')),
                    'Subject':str(msg.get('Subject','')), 'Message ID':str(msg.get('Message-ID','')),
                    'In Reply To':str(msg.get('In-Reply-To','')), 'References':str(msg.get('References',''))}
-        if pending:
-            raise ValueError('incomplete fetch')
 
 BODY_BYTES = 200_000  # enough for the first text part; attachments follow it
 PREVIEW = 200
@@ -176,11 +202,14 @@ def add_previews(owner, messages, queue):
         for uid, message in wanted.items():
             if message['UIDVALIDITY'] != validity:
                 raise ValueError('uid validity')
-            status, parts = im.uid('FETCH', uid, f'(UID BODY.PEEK[]<0.{BODY_BYTES}>)')
-            if status != 'OK':
-                raise ValueError('fetch')
-            raw = next((p[1] for p in parts if isinstance(p,tuple)
-                        and re.search(rb'\bUID '+uid+rb'\b',p[0])), b'')
+            raw = b''  # a mail the server will not return is listed without a preview
+            for delay in (0, 5):
+                time.sleep(delay)
+                status, parts = im.uid('FETCH', uid, f'(UID BODY.PEEK[]<0.{BODY_BYTES}>)')
+                raw = next((p[1] for p in parts if status == 'OK' and isinstance(p,tuple)
+                            and re.search(rb'\bUID '+uid+rb'\b',p[0])), b'')
+                if raw:
+                    break
             queue[message['Mail Key']]['본문 미리보기'] = preview(raw)
     print('PREVIEWS',sum(bool(r['본문 미리보기']) for r in queue.values()),'of',len(queue),flush=True)
 
