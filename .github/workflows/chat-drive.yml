@@ -1,0 +1,34 @@
+name: KW Chat to Drive
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [check, save]
+        required: true
+        default: check
+permissions:
+  contents: read
+concurrency:
+  group: kw-chat-drive
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: KW
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Archive chat text only
+        env:
+          FEISHU_USER_ACCESS_TOKEN: ${{ secrets.KW_FEISHU_USER_ACCESS_TOKEN }}
+          GOOGLE_DRIVE_ACCESS_TOKEN: ${{ secrets.KW_GOOGLE_DRIVE_ACCESS_TOKEN }}
+          EXTRA_CHAT_IDS: ${{ secrets.KW_EXTRA_CHAT_IDS }}
+          CHAT_MODE: ${{ inputs.mode }}
+        run: python chat_drive.py
