@@ -75,3 +75,37 @@ class EnvironmentRouting(unittest.TestCase):
         with self.assertRaises(ValueError):
             direct.run(True)
         collect.assert_not_called()
+
+@patch.dict(direct.os.environ,{'MAIL_PROFILE':'KW','NOTION_PARENT_PAGE_ID':''})
+class IndependentChecks(unittest.TestCase):
+    @patch('direct.kw.sync')
+    @patch('direct.read_mail')
+    @patch('direct.databases')
+    def test_mail_abort_does_not_hide_notion(self,db,mail,sync):
+        import io, contextlib
+        mail.side_effect = direct.imaplib.IMAP4.abort('socket error: EOF private-data')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            direct.run()
+        db.assert_called_once_with(direct.KW_PAGE,False,'KW')
+        self.assertIn('PASS NOTION',output.getvalue())
+        self.assertIn('FAIL FEISHU IMAP_ABORT_EOF',output.getvalue())
+        self.assertNotIn('private-data',output.getvalue())
+        sync.assert_not_called()
+
+    @patch('direct.read_mail')
+    @patch('direct.databases')
+    def test_notion_failure_does_not_block_mail(self,db,mail):
+        db.side_effect = direct.HTTPError('url',404,'secret',None,None)
+        with self.assertRaises(SystemExit):
+            direct.run()
+        mail.assert_called_once()
+        self.assertEqual(direct.reason(db.side_effect),'HTTP_404')
+
+    @patch('direct.read_mail')
+    @patch('direct.databases')
+    def test_apply_stops_before_write(self,db,mail):
+        mail.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            direct.run(True)
+        db.assert_not_called()

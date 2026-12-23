@@ -5,6 +5,7 @@ import imaplib
 import os
 import re
 import ssl
+from urllib.error import HTTPError
 import uuid
 from email.parser import BytesHeaderParser
 from email.policy import default
@@ -14,6 +15,33 @@ import kw
 HEADERS = ('From','To','Cc','Subject','Date','Message-ID','In-Reply-To','References')
 SCHEMA = {'KW Projects': ('LastMail','Subject'),
           'KW Reply Review': ('Subject','Evidence','Projects','Days')}
+
+def stage(name):
+    print('STAGE', name, flush=True)
+
+
+class MailConnection(imaplib.IMAP4_SSL):
+    def open(self, host='', port=imaplib.IMAP4_SSL_PORT, timeout=None):
+        stage('IMAP_CONNECT_TLS')
+        super().open(host, port, timeout)
+        stage('IMAP_GREETING_CAPABILITY')
+
+
+def reason(exc):
+    # Never log provider text, which may contain credentials, addresses or mail.
+    if isinstance(exc, HTTPError):
+        return f'HTTP_{exc.code}'
+    if isinstance(exc, imaplib.IMAP4.abort):
+        msg = str(exc).lower()
+        for marker, label in [('eof','EOF'),('reset','RESET'),('bye','BYE'),
+                              ('unexpected response','PROTOCOL'),('closed','CLOSED')]:
+            if marker in msg:
+                return 'IMAP_ABORT_' + label
+        return 'IMAP_ABORT'
+    if isinstance(exc, imaplib.IMAP4.error):
+        return 'IMAP_COMMAND_ERROR'
+    return type(exc).__name__
+
 
 def sent_folder(im):
     status, lines = im.list()
@@ -33,15 +61,19 @@ def sent_folder(im):
     return folder
 
 def read_folder(im, folder, direction, owner, since):
+    stage(direction + "_SELECT")
     if im.select(folder, readonly=True)[0] != 'OK':
         raise ValueError('select')
+    stage(direction + "_UIDVALIDITY")
     validity = im.response('UIDVALIDITY')[1][0]
     if not validity or not validity.isdigit():
         raise ValueError('uid validity')
+    stage(direction + '_SEARCH')
     status, data = im.uid('SEARCH', None, 'SINCE', since)
     if status != 'OK':
         raise ValueError('search')
     uids = data[0].split()
+    stage(direction + "_HEADER_FETCH")
     for start in range(0, len(uids), 40):
         pending = set(uids[start:start+40])
         status, parts = im.uid('FETCH', b','.join(sorted(pending)),
@@ -68,11 +100,15 @@ def read_folder(im, folder, direction, owner, since):
 
 def collect(owner):
     since = (dt.datetime.now(kw.core.UTC)-dt.timedelta(days=61)).strftime('%d-%b-%Y')
-    with imaplib.IMAP4_SSL('imap.feishu.cn', 993, ssl_context=ssl.create_default_context(), timeout=45) as im:
+    with MailConnection('imap.feishu.cn', 993, ssl_context=ssl.create_default_context(), timeout=45) as im:
+        stage("IMAP_LOGIN")
         im.login(owner, kw.env('FEISHU_MAIL_APP_PASSWORD'))
+        stage("IMAP_FOLDER_LIST")
         sent = sent_folder(im)
         for folder, direction in [(b'INBOX','INBOUND'),(sent,'OUTBOUND')]:
             yield from read_folder(im,folder,direction,owner,since)
+            print("PASS",direction,flush=True)
+        stage("IMAP_LOGOUT")
 
 KW_PAGE = '43fb22ddcef98085a8a9f4bd696f0a23'
 
@@ -98,7 +134,9 @@ def schema_for(profile):
 def databases(parent, apply, profile='KW'):
     schema = schema_for(profile)
     parent = str(uuid.UUID(parent))
+    stage('NOTION_PARENT_PAGE')
     kw.notion('pages/'+parent)
+    stage('NOTION_CHILD_DATABASES')
     existing = {}
     path = 'blocks/'+parent+'/children'
     while True:
@@ -115,6 +153,7 @@ def databases(parent, apply, profile='KW'):
         if not page['has_more']:
             break
         path = 'blocks/'+parent+'/children?start_cursor='+kw.url.quote(page['next_cursor'],safe='')
+    stage("NOTION_SCHEMA")
     ids = {}
     for title, db in existing.items():
         source, = kw.notion('databases/'+db)['data_sources']
@@ -135,21 +174,47 @@ def databases(parent, apply, profile='KW'):
             ids[name] = source['id']
     return ids
 
-def run(apply=False):
-    profile, parent = destination(kw.env('MAIL_PROFILE'), os.getenv('NOTION_PARENT_PAGE_ID','').strip())
+def read_mail():
+    stage('FEISHU_SETTINGS')
     owner = kw.env('FEISHU_MAIL_ADDRESS')
+    kw.env('FEISHU_MAIL_APP_PASSWORD')
     domain = owner.split('@')[1].lower()
     kw.core.INTERNAL_DOMAINS = frozenset([domain]+[x.strip().lower() for x in
         os.getenv('INTERNAL_DOMAINS','').split(',') if x.strip()])
-    rows = kw.plan(collect(owner),owner)
+    messages = list(collect(owner))
+    stage('MAIL_ANALYSIS')
+    rows = kw.plan(messages,owner)
     print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]))
-    ids = databases(parent,apply,profile)
-    if apply:
-        for title, records in zip(schema_for(profile),rows):
-            kw.sync(ids[title],records)
+    return rows
+
+
+def run(apply=False):
+    stage('DESTINATION')
+    profile, parent = destination(kw.env('MAIL_PROFILE'), os.getenv('NOTION_PARENT_PAGE_ID','').strip())
+    if not apply:
+        failed = []
+        for name, probe in [('NOTION', lambda: databases(parent,False,profile)),
+                            ('FEISHU', read_mail)]:
+            try:
+                probe()
+            except Exception as exc:
+                print('FAIL', name, reason(exc), flush=True)
+                failed.append(name)
+            else:
+                print('PASS', name, flush=True)
+        if failed:
+            raise SystemExit('Check failed: ' + ', '.join(failed))
+        return
+    # Never start publishing if either precondition fails.
+    rows = read_mail()
+    ids = databases(parent,True,profile)
+    stage('NOTION_SYNC')
+    for title, records in zip(schema_for(profile),rows):
+        kw.sync(ids[title],records)
+
 
 if __name__ == '__main__':
     try:
         run(os.getenv('KW_MODE','check')=='apply')
     except Exception as error:
-        raise SystemExit('KW stopped: '+type(error).__name__) from None
+        raise SystemExit('KW stopped: '+reason(error)) from None
