@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import direct
 import kw
 
@@ -90,6 +90,35 @@ class Preview(unittest.TestCase):
         im.select.assert_called_once_with(b'INBOX',readonly=True)
         self.assertEqual(im.uid.call_count,1)
         self.assertIn('BODY.PEEK',im.uid.call_args.args[-1])
+
+
+HEADER = b'Date: Tue, 1 Dec 2026 09:00:00 +0900\r\nSubject: x\r\n\r\n'
+
+
+@patch('direct.time.sleep')
+class HeaderFetch(unittest.TestCase):
+    def test_asks_again_for_missing_mail(self,sleep):
+        im = MagicMock()
+        im.uid.side_effect = [('OK',[(b'1 (UID 5 BODY[HEADER] {9}',HEADER)]),('NO',[None]),
+                              ('OK',[(b'2 (UID 6 BODY[HEADER] {9}',HEADER)])]
+        self.assertEqual([r[0] for r in direct.fetch_headers(im,{b'5',b'6'})],[b'5',b'6'])
+        self.assertEqual(im.uid.call_args_list[1].args[1],b'6')
+
+    def test_deleted_or_refused(self,sleep):
+        im = MagicMock()
+        im.uid.side_effect = [('OK',[None])]*3+[('OK',[b''])]
+        self.assertEqual(list(direct.fetch_headers(im,{b'5'})),[])
+        im.uid.side_effect = [('OK',[None])]*3+[('OK',[b'5'])]
+        with self.assertRaises(direct.MailError) as failure:
+            list(direct.fetch_headers(im,{b'5'}))
+        self.assertEqual(direct.reason(failure.exception),'MAIL_FETCH_INCOMPLETE')
+        self.assertEqual(direct.reason(ValueError('private')),'ValueError')
+
+    def test_bad_date_uses_arrival(self,sleep):
+        envelope = b'1 (UID 5 INTERNALDATE " 1-Dec-2026 09:00:00 +0900" BODY[HEADER] {9}'
+        for header in (b'Date: nonsense\r\n\r\n',b'Subject: x\r\n\r\n'):
+            msg = direct.BytesHeaderParser(policy=direct.default).parsebytes(header)
+            self.assertEqual(kw.kst(direct.sent_at(msg,envelope).isoformat()),'2026-12-01T09:00:00+09:00')
 
 
 class Store(unittest.TestCase):
