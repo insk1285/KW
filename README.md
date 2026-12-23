@@ -1,18 +1,26 @@
 # KW | Feishu Mail → Notion
 
-기본 경로는 direct.py입니다. 기존 Notion의 KW Project 페이지 아래 KW Projects와 KW Reply Review를 사용합니다. 다른 사람에게 코드를 전달하기 전 direct.py의 대상 페이지 ID를 변경하세요. 토큰과 메일 전용 비밀번호는 공유하지 마세요.
+## 담당자별 GitHub Environment 설정
+
+비공개 개인 저장소는 소유자의 GitHub Pro가 필요합니다. 소유자가 Settings → Environments에서 KW를 만들고 배포 브랜치를 main으로 제한하세요. 환경 이름은 영문자로 시작하는 영문 대문자·숫자·밑줄 1~32자로 지정합니다.
+
+| Environment secrets | KW | 추가 담당자 예시 AB |
+|---|---|---|
+| Feishu Mail 전체 이메일 | KW_FEISHU_MAIL_ADDRESS | AB_FEISHU_MAIL_ADDRESS |
+| IMAP 클라이언트 전용 비밀번호 | KW_FEISHU_MAIL_APP_PASSWORD | AB_FEISHU_MAIL_APP_PASSWORD |
+| 담당자 페이지에 읽기·추가·수정 권한이 있는 Notion 토큰 | KW_NOTION_TOKEN | AB_NOTION_TOKEN |
+
+위 이름은 각 Environment에만 등록하세요. GitHub는 같은 이름의 저장소 또는 조직 Secret을 대신 사용할 수 있습니다. 기존 접두사 없는 Repository Secret은 이 워크플로에서 참조하지 않습니다. 다른 용도를 확인한 후 불필요한 값은 정리하세요.
+
+KW는 지정된 KW Project 페이지를 사용하므로 페이지 변수 설정이 필요 없습니다. 추가 담당자는 각 Environment의 Variables에 NOTION_PARENT_PAGE_ID를 서로 다른 전용 페이지 ID로 지정하세요. KW 페이지를 다른 담당자에게 지정할 수 없습니다. 새 페이지에는 담당자 전용 연결만 허용하고 같은 페이지를 공유하지 마세요. 환경별 DB 이름은 담당자 코드로 시작합니다. 같은 코드로 다른 사람을 재등록하면 과거 기록이 섞일 수 있습니다.
+
+환경 선택은 직원 본인 인증이 아닙니다. 워크플로 실행 및 코드 변경 권한은 신뢰하는 운영자로 제한하세요. 외부 직원에게 저장소 쓰기 권한을 부여할 필요는 없습니다.
 
 ## GitHub Actions 수동 실행
 
-Settings → Secrets and variables → Actions에 다음 세 Repository secrets를 등록하세요.
-
-- FEISHU_MAIL_ADDRESS — KW 본인의 Feishu Mail 전체 주소
-- FEISHU_MAIL_APP_PASSWORD — 해당 메일 계정의 IMAP 클라이언트 전용 비밀번호
-- NOTION_TOKEN — KW Project 페이지에 콘텐츠 읽기·삽입·수정 권한이 있는 기존 Notion 연결 토큰
-
 메일 주소 도메인은 내부로 처리합니다. 추가 도메인은 선택적 Actions 변수 INTERNAL_DOMAINS에 쉼표로 구분해 넣으세요. 조직에서 외부 클라이언트와 GitHub Actions 처리 및 해당 Notion으로의 업무 데이터 전송을 허용하는 경우에만 사용하세요.
 
-1. Actions → KW Feishu Mail → Run workflow → main → check. 받은편지함과 보낸편지함에서 약 60일의 헤더를 읽고 대상 페이지와 기존 DB 스키마를 조회합니다. 집계만 출력하며 쓰기 권한은 검증하지 않습니다.
+1. Actions → KW Feishu Mail → Run workflow → main → profile에서 담당자 선택 → check. 받은편지함과 보낸편지함에서 약 60일의 헤더를 읽고 대상 페이지와 기존 DB 스키마를 조회합니다. 집계만 출력하며 쓰기 권한은 검증하지 않습니다.
 2. 건수와 대상 페이지를 확인한 후 apply를 수동 선택하면 없는 두 DB를 만들고 기존 키는 갱신합니다. 제목과 프로젝트 번호, 시간, 검토 근거와 대기 일수, 메일 식별용 해시가 저장됩니다. 기존 동명 DB를 재사용하므로 사전에 확인하세요. 본문·첨부파일은 수집하지 않습니다.
 3. 두 방향 중 하나가 비었거나 보낸편지함 식별에 실패하면 쓰기를 중단합니다. 보관함과 사용자 폴더는 조회하지 않습니다. 후보 이력은 자동 종료되지 않습니다. 부분 실패 후에는 반영된 행을 먼저 확인하세요.
 
@@ -42,4 +50,4 @@ Python 3.11 이상, 표준 라이브러리만 사용합니다. Feishu Base에 �
 
 ## GPT에 전달할 메시지
 
-이 저장소 README와 코드를 읽고 가상 테스트부터 실행해 주세요. 내 Feishu Base의 QQ Mail Intake와 Notion 테스트 DB 두 개를 연결할 수 있는지 확인하고 필요한 설정만 안내해 주세요. 인증정보는 내가 직접 환경변수에 입력합니다. 먼저 쓰기 없이 집계한 뒤 내 확인을 받고 테스트 DB에만 반영하세요. 두 번 실행해 중복 및 수동 메모 보존을 확인하고 실제 검증 결과와 미확인 항목을 구분해 주세요.
+이 저장소 README와 코드를 읽고 가상 테스트부터 실행해 주세요. 선택한 담당자의 Feishu Mail과 Notion 전용 페이지를 연결할 수 있는지 확인하고 필요한 설정만 안내해 주세요. 인증정보는 내가 직접 환경변수에 입력합니다. 먼저 쓰기 없이 집계한 뒤 내 확인을 받고 테스트 DB에만 반영하세요. 두 번 실행해 중복 및 수동 메모 보존을 확인하고 실제 검증 결과와 미확인 항목을 구분해 주세요.

@@ -2,6 +2,10 @@ name: KW Feishu Mail
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Select the mailbox environment (KW or another staff code)
+        type: environment
+        required: true
       mode:
         description: Check reads headers and Notion schema. Apply also writes to KW databases.
         type: choice
@@ -11,11 +15,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kw-feishu-mail
+  group: kw-feishu-mail-${{ inputs.profile }}
   cancel-in-progress: false
 jobs:
   mail:
     if: github.ref == 'refs/heads/main'
+    environment:
+      name: ${{ inputs.profile }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -27,9 +33,11 @@ jobs:
           python-version: '3.11'
       - name: Verify settings and process mail
         env:
-          FEISHU_MAIL_ADDRESS: ${{ secrets.FEISHU_MAIL_ADDRESS }}
-          FEISHU_MAIL_APP_PASSWORD: ${{ secrets.FEISHU_MAIL_APP_PASSWORD }}
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          MAIL_PROFILE: ${{ inputs.profile }}
+          NOTION_PARENT_PAGE_ID: ${{ vars.NOTION_PARENT_PAGE_ID }}
+          FEISHU_MAIL_ADDRESS: ${{ secrets[format('{0}_FEISHU_MAIL_ADDRESS', inputs.profile)] }}
+          FEISHU_MAIL_APP_PASSWORD: ${{ secrets[format('{0}_FEISHU_MAIL_APP_PASSWORD', inputs.profile)] }}
+          NOTION_TOKEN: ${{ secrets[format('{0}_NOTION_TOKEN', inputs.profile)] }}
           INTERNAL_DOMAINS: ${{ vars.INTERNAL_DOMAINS }}
           KW_MODE: ${{ inputs.mode }}
         run: |

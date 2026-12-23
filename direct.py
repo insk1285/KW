@@ -74,7 +74,29 @@ def collect(owner):
         for folder, direction in [(b'INBOX','INBOUND'),(sent,'OUTBOUND')]:
             yield from read_folder(im,folder,direction,owner,since)
 
-def databases(parent, apply):
+KW_PAGE = '43fb22ddcef98085a8a9f4bd696f0a23'
+
+
+def destination(profile, page):
+    profile = profile.upper()
+    if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,31}', profile):
+        raise ValueError('Invalid staff code')
+    if profile == 'KW':
+        if page and uuid.UUID(page).hex != KW_PAGE:
+            raise ValueError('KW page mismatch')
+        return profile, KW_PAGE
+    parent = uuid.UUID(page).hex
+    if parent == KW_PAGE:
+        raise ValueError('Reserved KW page')
+    return profile, parent
+
+
+def schema_for(profile):
+    return {name.replace('KW ', profile+' ', 1): fields for name, fields in SCHEMA.items()}
+
+
+def databases(parent, apply, profile='KW'):
+    schema = schema_for(profile)
     parent = str(uuid.UUID(parent))
     kw.notion('pages/'+parent)
     existing = {}
@@ -85,7 +107,7 @@ def databases(parent, apply):
             if block['type'] != 'child_database':
                 continue
             title = block['child_database']['title']
-            if title not in SCHEMA:
+            if title not in schema:
                 continue
             if title in existing:
                 raise ValueError('duplicate KW database')
@@ -97,12 +119,12 @@ def databases(parent, apply):
     for title, db in existing.items():
         source, = kw.notion('databases/'+db)['data_sources']
         props = kw.notion('data_sources/'+source['id'])['properties']
-        if props['Key']['type'] != 'title' or any(props[k]['type']!='rich_text' for k in SCHEMA[title]):
+        if props['Key']['type'] != 'title' or any(props[k]['type']!='rich_text' for k in schema[title]):
             raise ValueError('schema')
         ids[title] = source['id']
-    print('Existing KW databases:',len(ids))
+    print('Existing profile databases:',len(ids))
     if apply:
-        for name, fields in SCHEMA.items():
+        for name, fields in schema.items():
             if name in ids:
                 continue
             props = {k:{'rich_text':{}} for k in fields+('Owner','Status','Notes')}
@@ -114,15 +136,16 @@ def databases(parent, apply):
     return ids
 
 def run(apply=False):
+    profile, parent = destination(kw.env('MAIL_PROFILE'), os.getenv('NOTION_PARENT_PAGE_ID','').strip())
     owner = kw.env('FEISHU_MAIL_ADDRESS')
     domain = owner.split('@')[1].lower()
     kw.core.INTERNAL_DOMAINS = frozenset([domain]+[x.strip().lower() for x in
         os.getenv('INTERNAL_DOMAINS','').split(',') if x.strip()])
     rows = kw.plan(collect(owner),owner)
     print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]))
-    ids = databases('43fb22ddcef98085a8a9f4bd696f0a23',apply)
+    ids = databases(parent,apply,profile)
     if apply:
-        for title, records in zip(SCHEMA,rows):
+        for title, records in zip(schema_for(profile),rows):
             kw.sync(ids[title],records)
 
 if __name__ == '__main__':
