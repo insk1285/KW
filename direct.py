@@ -1,0 +1,132 @@
+"""Feishu Mail -> two KW databases under an existing Notion page."""
+import datetime as dt
+import hashlib
+import imaplib
+import os
+import re
+import ssl
+import uuid
+from email.parser import BytesHeaderParser
+from email.policy import default
+from email.utils import parsedate_to_datetime
+import kw
+
+HEADERS = ('From','To','Cc','Subject','Date','Message-ID','In-Reply-To','References')
+SCHEMA = {'KW Projects': ('LastMail','Subject'),
+          'KW Reply Review': ('Subject','Evidence','Projects','Days')}
+
+def sent_folder(im):
+    status, lines = im.list()
+    if status != 'OK':
+        raise ValueError('folder list')
+    flagged, names = [], []
+    for line in lines:
+        match = re.fullmatch(rb'\(([^)]*)\) (?:NIL|"[^"]*") (.+)', line or b'')
+        if not match:
+            continue
+        flags, name = match.groups()
+        if b'\\sent' in flags.lower().split():
+            flagged.append(name)
+        elif name.strip(b'"').lower() in (b'sent', b'sent items', b'sent messages', b'&xfjt0zab-'):
+            names.append(name)
+    folder, = flagged or names
+    return folder
+
+def read_folder(im, folder, direction, owner, since):
+    if im.select(folder, readonly=True)[0] != 'OK':
+        raise ValueError('select')
+    validity = im.response('UIDVALIDITY')[1][0]
+    if not validity or not validity.isdigit():
+        raise ValueError('uid validity')
+    status, data = im.uid('SEARCH', None, 'SINCE', since)
+    if status != 'OK':
+        raise ValueError('search')
+    uids = data[0].split()
+    for start in range(0, len(uids), 40):
+        pending = set(uids[start:start+40])
+        status, parts = im.uid('FETCH', b','.join(sorted(pending)),
+            '(UID BODY.PEEK[HEADER.FIELDS ('+' '.join(HEADERS)+')])')
+        if status != 'OK':
+            raise ValueError('fetch')
+        for part in parts:
+            if not isinstance(part, tuple):
+                continue
+            uid = re.search(rb'\bUID (\d+)\b', part[0]).group(1)
+            pending.remove(uid)
+            msg = BytesHeaderParser(policy=default).parsebytes(part[1])
+            date = parsedate_to_datetime(str(msg['Date']))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=dt.timezone.utc)
+            identity = b'|'.join([owner.lower().encode(),folder,validity,uid])
+            yield {'Mail Key':hashlib.sha256(identity).hexdigest(), 'Direction':direction,
+                   'Received At':date.isoformat(), 'From':str(msg.get('From','')),
+                   'To':str(msg.get('To','')), 'CC':str(msg.get('Cc','')),
+                   'Subject':str(msg.get('Subject','')), 'Message ID':str(msg.get('Message-ID','')),
+                   'In Reply To':str(msg.get('In-Reply-To','')), 'References':str(msg.get('References',''))}
+        if pending:
+            raise ValueError('incomplete fetch')
+
+def collect(owner):
+    since = (dt.datetime.now(kw.core.UTC)-dt.timedelta(days=61)).strftime('%d-%b-%Y')
+    with imaplib.IMAP4_SSL('imap.feishu.cn', 993, ssl_context=ssl.create_default_context(), timeout=45) as im:
+        im.login(owner, kw.env('FEISHU_MAIL_APP_PASSWORD'))
+        sent = sent_folder(im)
+        for folder, direction in [(b'INBOX','INBOUND'),(sent,'OUTBOUND')]:
+            yield from read_folder(im,folder,direction,owner,since)
+
+def databases(parent, apply):
+    parent = str(uuid.UUID(parent))
+    kw.notion('pages/'+parent)
+    existing = {}
+    path = 'blocks/'+parent+'/children'
+    while True:
+        page = kw.notion(path)
+        for block in page['results']:
+            if block['type'] != 'child_database':
+                continue
+            title = block['child_database']['title']
+            if title not in SCHEMA:
+                continue
+            if title in existing:
+                raise ValueError('duplicate KW database')
+            existing[title] = block['id']
+        if not page['has_more']:
+            break
+        path = 'blocks/'+parent+'/children?start_cursor='+kw.url.quote(page['next_cursor'],safe='')
+    ids = {}
+    for title, db in existing.items():
+        source, = kw.notion('databases/'+db)['data_sources']
+        props = kw.notion('data_sources/'+source['id'])['properties']
+        if props['Key']['type'] != 'title' or any(props[k]['type']!='rich_text' for k in SCHEMA[title]):
+            raise ValueError('schema')
+        ids[title] = source['id']
+    print('Existing KW databases:',len(ids))
+    if apply:
+        for name, fields in SCHEMA.items():
+            if name in ids:
+                continue
+            props = {k:{'rich_text':{}} for k in fields+('Owner','Status','Notes')}
+            props['Key'] = {'title':{}}
+            created = kw.notion('databases', {'parent':{'type':'page_id','page_id':parent},
+                'title':[{'text':{'content':name}}], 'initial_data_source':{'properties':props}})
+            source, = created['data_sources']
+            ids[name] = source['id']
+    return ids
+
+def run(apply=False):
+    owner = kw.env('FEISHU_MAIL_ADDRESS')
+    domain = owner.split('@')[1].lower()
+    kw.core.INTERNAL_DOMAINS = frozenset([domain]+[x.strip().lower() for x in
+        os.getenv('INTERNAL_DOMAINS','').split(',') if x.strip()])
+    rows = kw.plan(collect(owner),owner)
+    print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]))
+    ids = databases('43fb22ddcef98085a8a9f4bd696f0a23',apply)
+    if apply:
+        for title, records in zip(SCHEMA,rows):
+            kw.sync(ids[title],records)
+
+if __name__ == '__main__':
+    try:
+        run(os.getenv('KW_MODE','check')=='apply')
+    except Exception as error:
+        raise SystemExit('KW stopped: '+type(error).__name__) from None

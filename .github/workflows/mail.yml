@@ -1,0 +1,39 @@
+name: KW Feishu Mail
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check reads headers and Notion schema. Apply also writes to KW databases.
+        type: choice
+        options: [check, apply]
+        default: check
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: kw-feishu-mail
+  cancel-in-progress: false
+jobs:
+  mail:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify settings and process mail
+        env:
+          FEISHU_MAIL_ADDRESS: ${{ secrets.FEISHU_MAIL_ADDRESS }}
+          FEISHU_MAIL_APP_PASSWORD: ${{ secrets.FEISHU_MAIL_APP_PASSWORD }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          INTERNAL_DOMAINS: ${{ vars.INTERNAL_DOMAINS }}
+          KW_MODE: ${{ inputs.mode }}
+        run: |
+          for name in FEISHU_MAIL_ADDRESS FEISHU_MAIL_APP_PASSWORD NOTION_TOKEN; do
+            if [ -z "${!name}" ]; then echo "Missing $name"; exit 1; fi
+          done
+          python direct.py

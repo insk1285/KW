@@ -3,6 +3,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import time
 import urllib.parse as url
 import urllib.request as http
 import masteros_mail_core as core
@@ -50,6 +51,7 @@ def normalize(row):
             return ''.join(x['text'] for x in v)
         return str(v or '')
     m = {v:plain(row.get(k)) for k,v in FIELDS.items()}
+    m["references"] = plain(row.get("References"))
     m['direction'] = m['direction'].upper()
     m['imap_uid'] = m['ingest_key']
     if isinstance(row.get('Received At'),(int,float)):
@@ -80,6 +82,7 @@ def plan(rows, own):
     return projects,queue
 
 def notion(path,data=None,method=None):
+    time.sleep(0.36)
     return request('https://api.notion.com/v1/'+path,data,env('NOTION_TOKEN'),method)
 
 def sync(source, rows):
