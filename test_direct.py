@@ -43,3 +43,35 @@ class Direct(unittest.TestCase):
                        {'properties':props},{'data_sources':[{'id':'q'}]}]
         self.assertEqual(direct.databases('1'*32,True)['KW Projects'],'p')
         self.assertEqual(sum(c.args[0]=='databases' for c in n.call_args_list),1)
+
+class EnvironmentRouting(unittest.TestCase):
+    def test_kw_default(self):
+        self.assertEqual(direct.destination('kw',''),('KW',direct.KW_PAGE))
+
+    def test_reserved(self):
+        with self.assertRaises(ValueError):
+            direct.destination('AB',str(direct.uuid.UUID(direct.KW_PAGE)))
+        with self.assertRaises(ValueError):
+            direct.destination('KW','1'*32)
+
+    def test_no_fallback(self):
+        with self.assertRaises(ValueError):
+            direct.destination('AB','')
+        with self.assertRaises(ValueError):
+            direct.destination('../BAD','1'*32)
+
+    @patch('direct.kw.notion')
+    def test_separate_names(self,n):
+        n.side_effect=[{},dict(results=[dict(type='child_database',id='other',
+            child_database={'title':'KW Projects'})],has_more=False),
+            {'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]}]
+        ids=direct.databases('1'*32,True,'AB')
+        self.assertEqual(list(ids),['AB Projects','AB Reply Review'])
+        self.assertEqual(n.call_args.args[1]['parent']['page_id'],str(direct.uuid.UUID('1'*32)))
+
+    @patch.dict(direct.os.environ,{'MAIL_PROFILE':'AB','NOTION_PARENT_PAGE_ID':''})
+    @patch('direct.collect')
+    def test_stop_before_read(self,collect):
+        with self.assertRaises(ValueError):
+            direct.run(True)
+        collect.assert_not_called()
