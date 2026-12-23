@@ -9,6 +9,7 @@ def record(key, subject):
         'Subject':{'rich_text':[{'plain_text':subject}]},'Notes':{'rich_text':[]}}}
 
 
+@patch('kw.time.sleep',new=lambda seconds: None)
 @patch('kw.notion')
 class Readback(unittest.TestCase):
     def test_duplicate(self,api):

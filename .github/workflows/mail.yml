@@ -1,5 +1,8 @@
 name: KW Feishu Mail
 on:
+  schedule:
+    # 07:23, 12:23 and 17:23 KST. Scheduled runs apply to the KW profile.
+    - cron: '23 22,3,8 * * *'
   workflow_dispatch:
     inputs:
       profile:
@@ -15,13 +18,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kw-feishu-mail-${{ inputs.profile }}
+  group: kw-feishu-mail-${{ inputs.profile || 'KW' }}
   cancel-in-progress: false
 jobs:
   mail:
     if: github.ref == 'refs/heads/main'
     environment:
-      name: ${{ inputs.profile }}
+      name: ${{ inputs.profile || 'KW' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -33,11 +36,11 @@ jobs:
           python-version: '3.11'
       - name: Verify settings and process mail
         env:
-          MAIL_PROFILE: ${{ inputs.profile }}
+          MAIL_PROFILE: ${{ inputs.profile || 'KW' }}
           NOTION_PARENT_PAGE_ID: ${{ vars.NOTION_PARENT_PAGE_ID }}
-          FEISHU_MAIL_ADDRESS: ${{ secrets[format('{0}_FEISHU_MAIL_ADDRESS', inputs.profile)] }}
-          FEISHU_MAIL_APP_PASSWORD: ${{ secrets[format('{0}_FEISHU_MAIL_APP_PASSWORD', inputs.profile)] }}
-          NOTION_TOKEN: ${{ secrets[format('{0}_NOTION_TOKEN', inputs.profile)] }}
+          FEISHU_MAIL_ADDRESS: ${{ secrets[format('{0}_FEISHU_MAIL_ADDRESS', inputs.profile || 'KW')] }}
+          FEISHU_MAIL_APP_PASSWORD: ${{ secrets[format('{0}_FEISHU_MAIL_APP_PASSWORD', inputs.profile || 'KW')] }}
+          NOTION_TOKEN: ${{ secrets[format('{0}_NOTION_TOKEN', inputs.profile || 'KW')] }}
           INTERNAL_DOMAINS: ${{ vars.INTERNAL_DOMAINS }}
-          KW_MODE: ${{ inputs.mode }}
+          KW_MODE: ${{ inputs.mode || 'apply' }}
         run: python direct.py

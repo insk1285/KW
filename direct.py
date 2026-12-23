@@ -1,4 +1,5 @@
 """Feishu Mail -> two KW databases under an existing Notion page."""
+import base64
 import datetime as dt
 import hashlib
 import imaplib
@@ -7,14 +8,23 @@ import re
 import ssl
 from urllib.error import HTTPError
 import uuid
-from email.parser import BytesHeaderParser
+from email.parser import BytesHeaderParser, BytesParser
 from email.policy import default
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 import kw
 
 HEADERS = ('From','To','Cc','Subject','Date','Message-ID','In-Reply-To','References')
 SCHEMA = {'KW Projects': ('LastMail','Subject'),
-          'KW Reply Review': ('Subject','Evidence','Projects','Days')}
+          # Same columns as '5. 미회신 메일' on the Customer Target page.
+          'KW 미회신 메일': ('제목','보낸 사람','받은 시각','대기(일)','프로젝트','받는 사람','본문 미리보기','키')}
+KEYS = (kw.PROJECT_KEY, kw.REVIEW_KEY)
+# Columns people fill in; the sync never writes them.
+OWNER = {'KW Projects': {'Owner':{'rich_text':{}}, 'Notes':{'rich_text':{}},
+             'Status':{'select':{'options':[{'name':n} for n in ('진행 중','보류','완료')]}}},
+         'KW 미회신 메일': {'답장 스킵':{'checkbox':{}}, '회신 예정':{'checkbox':{}},
+             '수신':{'formula':{'expression':
+                 'if(empty(prop("받은 시각")), "", formatDate(prop("받은 시각"), "YY.MM.DD HH:mm"))'}}}}
 
 def stage(name):
     print('STAGE', name, flush=True)
@@ -91,12 +101,89 @@ def read_folder(im, folder, direction, owner, since):
                 date = date.replace(tzinfo=dt.timezone.utc)
             identity = b'|'.join([owner.lower().encode(),folder,validity,uid])
             yield {'Mail Key':hashlib.sha256(identity).hexdigest(), 'Direction':direction,
+                   'UID':uid, 'UIDVALIDITY':validity,
                    'Received At':date.isoformat(), 'From':str(msg.get('From','')),
                    'To':str(msg.get('To','')), 'CC':str(msg.get('Cc','')),
                    'Subject':str(msg.get('Subject','')), 'Message ID':str(msg.get('Message-ID','')),
                    'In Reply To':str(msg.get('In-Reply-To','')), 'References':str(msg.get('References',''))}
         if pending:
             raise ValueError('incomplete fetch')
+
+BODY_BYTES = 200_000  # enough for the first text part; attachments follow it
+PREVIEW = 200
+
+
+class HTMLText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts, self.hidden = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        self.hidden += tag in ('style','script','title')
+        self.parts.append(' ' if tag in ('br','p','div','td','tr','li') else '')
+
+    def handle_endtag(self, tag):
+        if tag in ('style','script','title') and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def part_text(part):
+    if str(part.get('Content-Transfer-Encoding','')).strip().lower() == 'base64':
+        # The download is cut at BODY_BYTES, so drop an incomplete last group.
+        raw = re.sub(r'[^A-Za-z0-9+/]','',str(part.get_payload()))
+        raw = raw[:-1] if len(raw)%4 == 1 else raw
+        data = base64.b64decode(raw + '='*(-len(raw)%4))
+    else:
+        data = part.get_payload(decode=True) or b''
+    try:
+        return data.decode(part.get_content_charset() or 'utf-8','replace')
+    except LookupError:
+        return data.decode('utf-8','replace')
+
+
+def preview(raw):
+    """First 200 characters of the message text, preferring the plain text part."""
+    message = BytesParser(policy=default).parsebytes(raw)
+    parts = [p for p in message.walk() if not p.is_multipart() and p.get_content_disposition()!='attachment']
+    for wanted in ('text/plain','text/html'):
+        for part in parts:
+            if part.get_content_type() != wanted:
+                continue
+            body = part_text(part)
+            if wanted == 'text/html':
+                parser = HTMLText()
+                parser.feed(body)
+                body = ''.join(parser.parts)
+            body = kw.text(body[:20000])
+            if body:
+                return body if len(body) <= PREVIEW else body[:PREVIEW-1].rstrip()+'…'
+    return ''
+
+
+def add_previews(owner, messages, queue):
+    """Read the start of each listed mail (never marking it read) and keep 200 characters."""
+    wanted = {m['UID']:m for m in messages if m['Mail Key'] in queue}
+    with MailConnection('imap.feishu.cn', 993, ssl_context=ssl.create_default_context(), timeout=45) as im:
+        im.login(owner, kw.env('FEISHU_MAIL_APP_PASSWORD'))
+        stage('BODY_PREVIEW')
+        if im.select(b'INBOX', readonly=True)[0] != 'OK':
+            raise ValueError('select')
+        validity = im.response('UIDVALIDITY')[1][0]
+        for uid, message in wanted.items():
+            if message['UIDVALIDITY'] != validity:
+                raise ValueError('uid validity')
+            status, parts = im.uid('FETCH', uid, f'(UID BODY.PEEK[]<0.{BODY_BYTES}>)')
+            if status != 'OK':
+                raise ValueError('fetch')
+            raw = next((p[1] for p in parts if isinstance(p,tuple)
+                        and re.search(rb'\bUID '+uid+rb'\b',p[0])), b'')
+            queue[message['Mail Key']]['본문 미리보기'] = preview(raw)
+    print('PREVIEWS',sum(bool(r['본문 미리보기']) for r in queue.values()),'of',len(queue),flush=True)
+
 
 def collect(owner):
     since = (dt.datetime.now(kw.core.UTC)-dt.timedelta(days=61)).strftime('%d-%b-%Y')
@@ -131,6 +218,27 @@ def schema_for(profile):
     return {name.replace('KW ', profile+' ', 1): fields for name, fields in SCHEMA.items()}
 
 
+def owner_columns(title, profile):
+    return OWNER[title.replace(profile+' ','KW ',1)]
+
+
+def columns(title, profile):
+    result = {k:{kw.kind(k):{}} for k in schema_for(profile)[title]}
+    result.update(owner_columns(title,profile))
+    if not any('title' in v for v in result.values()):
+        result['Key'] = {'title':{}}
+    return result
+
+
+def upgrade(source, title, props, profile):
+    """Convert the text LastMail and Status columns made by the first version."""
+    change = {k:v for k,v in columns(title,profile).items()
+              if k in ('LastMail','Status') and props.get(k,{}).get('type') == 'rich_text'}
+    if change:
+        kw.notion('data_sources/'+source,{'properties':change},'PATCH')
+        print('UPGRADED columns',','.join(sorted(change)),flush=True)
+
+
 def databases(parent, apply, profile='KW'):
     schema = schema_for(profile)
     parent = str(uuid.UUID(parent))
@@ -160,23 +268,26 @@ def databases(parent, apply, profile='KW'):
     for title, db in existing.items():
         source, = kw.notion('databases/'+db)['data_sources']
         props = kw.notion('data_sources/'+source['id'])['properties']
-        if props['Key']['type'] != 'title' or any(props[k]['type']!='rich_text' for k in schema[title]):
+        want = columns(title,profile)
+        if any(k not in props or props[k]['type'] not in ((kw.kind(k),'rich_text') if k=='LastMail' else (kw.kind(k),))
+               for k in schema[title]) or 'Key' in want and props['Key']['type'] != 'title':
             raise ValueError('schema')
+        if apply:
+            upgrade(source['id'],title,props,profile)
         ids[title] = source['id']
     print('Existing profile databases:',len(ids))
     if apply:
-        for name, fields in schema.items():
+        for name in schema:
             if name in ids:
                 continue
-            props = {k:{'rich_text':{}} for k in fields+('Owner','Status','Notes')}
-            props['Key'] = {'title':{}}
+            props = columns(name,profile)
             created = kw.notion('databases', {'parent':{'type':'page_id','page_id':parent},
                 'title':[{'text':{'content':name}}], 'initial_data_source':{'properties':props}})
             source, = created['data_sources']
             ids[name] = source['id']
     return ids
 
-def read_mail():
+def read_mail(bodies=False):
     stage('FEISHU_SETTINGS')
     owner = kw.env('FEISHU_MAIL_ADDRESS')
     kw.env('FEISHU_MAIL_APP_PASSWORD')
@@ -186,7 +297,10 @@ def read_mail():
     messages = list(collect(owner))
     stage('MAIL_ANALYSIS')
     rows = kw.plan(messages,owner)
-    print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]))
+    print('Projects:',len(rows[0]),'Review candidates:',len(rows[1]),'Automatic mail excluded:',
+          sum(m['Direction']=='INBOUND' and kw.automatic(kw.normalize(m)) for m in messages))
+    if bodies:
+        add_previews(owner,messages,rows[1])
     return rows
 
 
@@ -209,19 +323,20 @@ def run(apply=False):
         return
     # Never start publishing if either precondition fails.
     databases(parent,False,profile)
-    rows = read_mail()
+    rows = read_mail(True)
     ids = databases(parent,True,profile)
     if len(set(ids.values())) != len(rows):
         raise ValueError('Separate sources required')
     stage('NOTION_SYNC')
-    for title, records in zip(schema_for(profile),rows):
-        kw.sync(ids[title],records)
+    for title, records, key in zip(schema_for(profile),rows,KEYS):
+        kw.sync(ids[title],records,key)
+    kw.retire(ids[profile+' 미회신 메일'],rows[1])
     stage('NOTION_READBACK')
     actual = databases(parent,False,profile)
     if actual != ids:
         raise ValueError('Destination changed')
-    for label, title, records in zip(('projects','review'),schema_for(profile),rows):
-        kw.verify(ids[title], records, label)
+    for label, title, records, key in zip(('projects','review'),schema_for(profile),rows,KEYS):
+        kw.verify(ids[title], records, label, key)
     print('PASS NOTION_SYNC', flush=True)
 
 
