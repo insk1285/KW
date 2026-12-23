@@ -1,4 +1,24 @@
-# KW | Feishu 메일과 Notion 프로젝트 관리
+# KW | Feishu Mail → Notion
+
+기본 경로는 direct.py입니다. 기존 Notion의 KW Project 페이지 아래 KW Projects와 KW Reply Review를 사용합니다. 다른 사람에게 코드를 전달하기 전 direct.py의 대상 페이지 ID를 변경하세요. 토큰과 메일 전용 비밀번호는 공유하지 마세요.
+
+## GitHub Actions 수동 실행
+
+Settings → Secrets and variables → Actions에 다음 세 Repository secrets를 등록하세요.
+
+- FEISHU_MAIL_ADDRESS — KW 본인의 Feishu Mail 전체 주소
+- FEISHU_MAIL_APP_PASSWORD — 해당 메일 계정의 IMAP 클라이언트 전용 비밀번호
+- NOTION_TOKEN — KW Project 페이지에 콘텐츠 읽기·삽입·수정 권한이 있는 기존 Notion 연결 토큰
+
+메일 주소 도메인은 내부로 처리합니다. 추가 도메인은 선택적 Actions 변수 INTERNAL_DOMAINS에 쉼표로 구분해 넣으세요. 조직에서 외부 클라이언트와 GitHub Actions 처리 및 해당 Notion으로의 업무 데이터 전송을 허용하는 경우에만 사용하세요.
+
+1. Actions → KW Feishu Mail → Run workflow → main → check. 받은편지함과 보낸편지함에서 약 60일의 헤더를 읽고 대상 페이지와 기존 DB 스키마를 조회합니다. 집계만 출력하며 쓰기 권한은 검증하지 않습니다.
+2. 건수와 대상 페이지를 확인한 후 apply를 수동 선택하면 없는 두 DB를 만들고 기존 키는 갱신합니다. 제목과 프로젝트 번호, 시간, 검토 근거와 대기 일수, 메일 식별용 해시가 저장됩니다. 기존 동명 DB를 재사용하므로 사전에 확인하세요. 본문·첨부파일은 수집하지 않습니다.
+3. 두 방향 중 하나가 비었거나 보낸편지함 식별에 실패하면 쓰기를 중단합니다. 보관함과 사용자 폴더는 조회하지 않습니다. 후보 이력은 자동 종료되지 않습니다. 부분 실패 후에는 반영된 행을 먼저 확인하세요.
+
+메일 발송과 정기 실행은 없습니다. 기존 Base 경로와 같은 DB를 혼용하지 마세요.
+
+## 기존 Feishu Base 경로 (선택 사항)
 
 Python 3.11 이상, 표준 라이브러리만 사용합니다. Feishu Base에 이미 적재된 QQ Mail Intake 한 계정의 받은메일과 보낸메일을 읽습니다. 직접 메일을 수집하거나 발송하지 않습니다.
 
