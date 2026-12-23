@@ -33,12 +33,12 @@ class Direct(unittest.TestCase):
     def test_create(self,n):
         n.side_effect=[{},dict(results=[],has_more=False),{'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]}]
         self.assertEqual(list(direct.databases('1'*32,True).values()),['p','q'])
-        self.assertEqual(n.call_args.args[1]['initial_data_source']['properties']['Key'],{'title':{}})
+        self.assertEqual(n.call_args.args[1]['initial_data_source']['properties']['제목'],{'title':{}})
 
     @patch('direct.kw.notion')
     def test_reuse(self,n):
         child=dict(type='child_database',id='db',child_database={'title':'KW Projects'})
-        props={'Key':{'type':'title'},'Subject':{'type':'rich_text'},'LastMail':{'type':'rich_text'}}
+        props={'Key':{'type':'title'},'Subject':{'type':'rich_text'},'LastMail':{'type':'date'}}
         n.side_effect=[{},dict(results=[child],has_more=False),{'data_sources':[{'id':'p'}]},
                        {'properties':props},{'data_sources':[{'id':'q'}]}]
         self.assertEqual(direct.databases('1'*32,True)['KW Projects'],'p')
@@ -66,7 +66,7 @@ class EnvironmentRouting(unittest.TestCase):
             child_database={'title':'KW Projects'})],has_more=False),
             {'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]}]
         ids=direct.databases('1'*32,True,'AB')
-        self.assertEqual(list(ids),['AB Projects','AB Reply Review'])
+        self.assertEqual(list(ids),['AB Projects','AB 미회신 메일'])
         self.assertEqual(n.call_args.args[1]['parent']['page_id'],str(direct.uuid.UUID('1'*32)))
 
     @patch.dict(direct.os.environ,{'MAIL_PROFILE':'AB','NOTION_PARENT_PAGE_ID':''})
