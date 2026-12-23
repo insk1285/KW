@@ -31,18 +31,18 @@ class Direct(unittest.TestCase):
 
     @patch('direct.kw.notion')
     def test_create(self,n):
-        n.side_effect=[{},dict(results=[],has_more=False),{'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]}]
-        self.assertEqual(list(direct.databases('1'*32,True).values()),['p','q'])
-        self.assertEqual(n.call_args.args[1]['initial_data_source']['properties']['제목'],{'title':{}})
+        n.side_effect=[{},dict(results=[],has_more=False),{'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]},{'data_sources':[{'id':'r'}]}]
+        self.assertEqual(list(direct.databases('1'*32,True).values()),['p','q','r'])
+        self.assertEqual(n.call_args_list[-2].args[1]['initial_data_source']['properties']['제목'],{'title':{}})
 
     @patch('direct.kw.notion')
     def test_reuse(self,n):
         child=dict(type='child_database',id='db',child_database={'title':'KW Projects'})
         props={'Key':{'type':'title'},'Subject':{'type':'rich_text'},'LastMail':{'type':'date'}}
         n.side_effect=[{},dict(results=[child],has_more=False),{'data_sources':[{'id':'p'}]},
-                       {'properties':props},{'data_sources':[{'id':'q'}]}]
+                       {'properties':props},{'data_sources':[{'id':'q'}]},{'data_sources':[{'id':'r'}]}]
         self.assertEqual(direct.databases('1'*32,True)['KW Projects'],'p')
-        self.assertEqual(sum(c.args[0]=='databases' for c in n.call_args_list),1)
+        self.assertEqual(sum(c.args[0]=='databases' for c in n.call_args_list),2)
 
 class EnvironmentRouting(unittest.TestCase):
     def test_kw_default(self):
@@ -64,9 +64,9 @@ class EnvironmentRouting(unittest.TestCase):
     def test_separate_names(self,n):
         n.side_effect=[{},dict(results=[dict(type='child_database',id='other',
             child_database={'title':'KW Projects'})],has_more=False),
-            {'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]}]
+            {'data_sources':[{'id':'p'}]},{'data_sources':[{'id':'q'}]},{'data_sources':[{'id':'r'}]}]
         ids=direct.databases('1'*32,True,'AB')
-        self.assertEqual(list(ids),['AB Projects','AB 미회신 메일'])
+        self.assertEqual(list(ids),['AB Projects','AB 미회신 메일','AB 진행 중 프로젝트'])
         self.assertEqual(n.call_args.args[1]['parent']['page_id'],str(direct.uuid.UUID('1'*32)))
 
     @patch.dict(direct.os.environ,{'MAIL_PROFILE':'AB','NOTION_PARENT_PAGE_ID':''})

@@ -38,7 +38,7 @@ class Automatic(unittest.TestCase):
         rows = [dict(base,**{'Mail Key':'A','Subject':'SIF Approved – H-12345'}),
                 dict(base,**{'Mail Key':'B','Subject':'Question'}),
                 dict(base,**{'Mail Key':'C','Direction':'OUTBOUND','From':'me@example.org','To':'x@example.net','Subject':'Other'})]
-        projects, queue = kw.plan(rows,'me@example.org')
+        projects, queue, _ = kw.plan(rows,'me@example.org')
         self.assertEqual(list(projects),['H-12345'])
         self.assertTrue(projects['H-12345']['LastMail'].endswith('+09:00'))
         self.assertEqual(list(queue),['B'])
@@ -119,6 +119,47 @@ class HeaderFetch(unittest.TestCase):
         for header in (b'Date: nonsense\r\n\r\n',b'Subject: x\r\n\r\n'):
             msg = direct.BytesHeaderParser(policy=direct.default).parsebytes(header)
             self.assertEqual(kw.kst(direct.sent_at(msg,envelope).isoformat()),'2026-12-01T09:00:00+09:00')
+
+
+def css(subject, day, sender='CSS <css@novogene-amea.com>', to='me@example.org'):
+    return {'direction':'INBOUND','received_at':f'2026-12-{day:02}T09:00:00+09:00','from_email':sender,
+            'recipient_to':to,'cc':'','subject':subject}
+
+
+class Ongoing(unittest.TestCase):
+    NAME = 'Korea-Example University-12-mouse-mRNA-seq-6GB-WOBI-HongGilDong-AMEA2026010112'
+
+    def test_stage_moves_forward(self):
+        rows = kw.ongoing([css('SIF Approved – SAM1 - H209SC1 - '+self.NAME,3),
+            css('❗️Action Required: Please Submit Sample Information Form (SIF) – H209SC1 - '+self.NAME,1),
+            css('❗️Action Required: Data Ready to Download – H209SC1 - '+self.NAME,9),
+            css('Sample Received – SAM2 - H209SC1 - '+self.NAME,10),
+            css('RE: anything '+self.NAME,11),
+            css('SIF Approved – SAM1 - '+self.NAME.replace("0112",'9999'),3,to='other@example.org'),
+            css('SIF Approved – SAM1 - '+self.NAME.replace("0112",'8888'),3,sender='x@example.net')],'me@example.org')
+        self.assertEqual(rows,{'AMEA2026010112':{'프로젝트명':self.NAME,'시작':'2026-01-01','진행 상태':'Date release',
+            '최근 알림':'Sample Received','최근 메일':'2026-12-10T09:00:00+09:00','소속 기관':'Example University',
+            '고객명':'HongGilDong','Service':'mRNA-seq'}})
+
+    def test_notifications(self):
+        for head,status,label in [('❗️Notice: Invoice Issued & Statement Confirmed – J001 -1 - ','State Confirm','Invoice Issued & Statement Confirmed'),
+                ('❗️Action Required: Final Report & Statement Ready For Confirmation – J001 - ','State Confirm','Final Report & Statement Ready For Confirmation'),
+                ('❗️Notice: Library Prep & Seq Order Confirmed – LPO1 - ','Sample Sent','Library Prep & Seq Order Confirmed'),
+                ('❗️Final Report Ready – H209SC1 - ','Date release','Final Report Ready')]:
+            row, = kw.ongoing([css(head+self.NAME,2)],'me@example.org').values()
+            self.assertEqual((row['진행 상태'],row['최근 알림']),(status,label))
+
+    @patch('kw.snapshot')
+    def test_edits_are_kept(self,index):
+        def page(status): return {'properties':{'진행 상태':{'select':{'name':status}},'고객명':{'rich_text':[{'plain_text':'홍'}]},
+                                                '시작':{'date':None}}}
+        index.return_value = {'A':page('Hold'),'B':page('State Confirm'),'C':page('SIF Received')}
+        new = {'진행 상태':'Sample Sent','고객명':'Hong','시작':'2026-12-01'}
+        rows = kw.keep_edits('db',{k:dict(new) for k in 'ABCD'})
+        self.assertEqual(rows['A'],{'시작':'2026-12-01'})
+        self.assertEqual(rows['B'],{'시작':'2026-12-01'})
+        self.assertEqual(rows['C'],{'시작':'2026-12-01','진행 상태':'Sample Sent'})
+        self.assertEqual(rows['D'],new)
 
 
 class Store(unittest.TestCase):
