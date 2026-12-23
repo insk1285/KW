@@ -271,7 +271,8 @@ def same(stored, name, value):
     if kind(name) == 'number':
         return stored.get('number') == value
     if kind(name) == 'select':
-        return (stored.get('select') or {}).get('name') == value
+        # Notion reuses an existing option whose name differs only in case.
+        return ((stored.get('select') or {}).get('name') or '').casefold() == value.casefold()
     return text(plain(stored)) == text(value)
 
 

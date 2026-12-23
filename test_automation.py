@@ -149,6 +149,12 @@ class Ongoing(unittest.TestCase):
             row, = kw.ongoing([css(head+self.NAME,2)],'me@example.org').values()
             self.assertEqual((row['진행 상태'],row['최근 알림']),(status,label))
 
+    def test_select_option_case(self):
+        stored = {'select':{'name':'Example Univ.'}}
+        self.assertTrue(kw.same(stored,'소속 기관','Example univ.'))
+        self.assertFalse(kw.same(stored,'소속 기관','Other Univ.'))
+        self.assertFalse(kw.same({'select':None},'소속 기관','Example Univ.'))
+
     @patch('kw.snapshot')
     def test_edits_are_kept(self,index):
         def page(status): return {'properties':{'진행 상태':{'select':{'name':status}},'고객명':{'rich_text':[{'plain_text':'홍'}]},
